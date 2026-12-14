@@ -3,6 +3,8 @@ package com.hic000.ebcedcalc
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -23,6 +25,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -71,11 +74,16 @@ private fun App() {
             TextButton(onClick = { tab = 2; formulaId = null }) {
                 Text(if (turkish) "Birimler" else "Units", fontWeight = if (tab == 2) androidx.compose.ui.text.font.FontWeight.Bold else null)
             }
+            TextButton(onClick = { tab = 3; formulaId = null }) {
+                Text(if (turkish) "Programcı" else "Programmer", fontWeight = if (tab == 3) androidx.compose.ui.text.font.FontWeight.Bold else null)
+            }
         }
         if (tab == 0) {
             CalculatorScreen()
         } else if (tab == 2) {
             UnitsScreen()
+        } else if (tab == 3) {
+            ProgrammerScreen()
         } else if (formulaId == null) {
             FormulaListScreen { formulaId = it }
         } else {
@@ -248,6 +256,120 @@ private fun UnitsScreen() {
                             .clickable { to = row.optInt("index", to) }
                             .padding(vertical = 8.dp),
                     )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ProgrammerScreen() {
+    var bits by remember { mutableIntStateOf(64) }
+    var signed by remember { mutableStateOf(false) }
+    var radix by remember { mutableIntStateOf(10) }
+    var a by remember { mutableStateOf("") }
+    var b by remember { mutableStateOf("") }
+    var op by remember { mutableStateOf("") }
+    val ops = listOf(
+        "" to if (turkish) "Yok" else "None", "+" to "+", "-" to "−", "*" to "×",
+        "/" to "÷", "%" to "MOD", "AND" to "AND", "OR" to "OR", "XOR" to "XOR",
+        "NOT" to "NOT", "NEG" to "NEG", "SHL" to "SHL", "SHR" to "SHR",
+    )
+    val result = if (a.isBlank()) null else JSONObject(
+        RustCalc.nativeProgrammer(bits, signed, radix, a.trim(), b.trim(), op, turkish),
+    )
+
+    Column(
+        modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
+    ) {
+        Text(if (turkish) "Programcı" else "Programmer", fontSize = 24.sp)
+        Row(modifier = Modifier.padding(top = 12.dp)) {
+            for (size in listOf(8, 16, 32, 64)) {
+                TextButton(onClick = { bits = size }) {
+                    Text(
+                        size.toString(),
+                        fontWeight = if (bits == size) androidx.compose.ui.text.font.FontWeight.Bold else null,
+                    )
+                }
+            }
+        }
+        Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+            Text(if (turkish) "İmzalı (eksi işaretli)" else "Signed")
+            Switch(checked = signed, onCheckedChange = { signed = it })
+        }
+        Row {
+            for ((label, value) in listOf("HEX" to 16, "DEC" to 10, "OCT" to 8, "BIN" to 2)) {
+                TextButton(onClick = { radix = value }) {
+                    Text(
+                        label,
+                        fontWeight = if (radix == value) androidx.compose.ui.text.font.FontWeight.Bold else null,
+                    )
+                }
+            }
+        }
+        OutlinedTextField(
+            value = a,
+            onValueChange = { a = it },
+            label = { Text(if (turkish) "Değer" else "Value") },
+            modifier = Modifier.fillMaxWidth(),
+        )
+        OutlinedTextField(
+            value = b,
+            onValueChange = { b = it },
+            label = { Text(if (turkish) "İkinci değer" else "Second operand") },
+            modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+        )
+        LazyRow(modifier = Modifier.padding(top = 8.dp)) {
+            items(ops) { (value, label) ->
+                TextButton(onClick = { op = value }) {
+                    Text(
+                        label,
+                        fontWeight = if (op == value) androidx.compose.ui.text.font.FontWeight.Bold else null,
+                    )
+                }
+            }
+        }
+        if (result != null) {
+            if (!result.optBoolean("ok", false)) {
+                Text(result.optString("error"), color = Color.Red, modifier = Modifier.padding(top = 16.dp))
+            } else {
+                Text(result.optString("dec"), fontSize = 32.sp, modifier = Modifier.padding(top = 16.dp))
+                Text("HEX: ${result.optString("hex")}")
+                Text("OCT: ${result.optString("oct")}")
+                Text("BIN: ${result.optString("grouped")}")
+                val pattern = result.optString("pattern").toULongOrNull()
+                if (pattern != null) {
+                    for (rowStart in (bits - 1) downTo 0 step 8) {
+                        Row(modifier = Modifier.padding(top = 4.dp)) {
+                            for (bit in rowStart downTo maxOf(0, rowStart - 7)) {
+                                val on = (pattern shr bit) and 1uL == 1uL
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .padding(horizontal = 2.dp)
+                                        .border(1.dp, Color.Gray)
+                                        .background(if (on) Color(0xFF3F51B5) else Color.Transparent)
+                                        .clickable {
+                                            val flipped = pattern xor (1uL shl bit)
+                                            a = when (radix) {
+                                                16 -> flipped.toString(16).uppercase()
+                                                8 -> flipped.toString(8)
+                                                2 -> flipped.toString(2)
+                                                else -> flipped.toString()
+                                            }
+                                        }
+                                        .padding(vertical = 8.dp),
+                                    contentAlignment = androidx.compose.ui.Alignment.Center,
+                                ) {
+                                    Text(
+                                        if (on) "1" else "0",
+                                        fontSize = 14.sp,
+                                        color = if (on) Color.White else Color.Gray,
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }

@@ -34,4 +34,14 @@ object RustCalc {
     external fun nativeConvert(
         expr: String, category: Int, from: Int, to: Int, turkish: Boolean,
     ): String
+
+    /**
+     * JSON {ok, pattern, dec, hex, oct, bin, grouped} or {ok:false, error}
+     * for one programmer calculation; [op] is "", +, -, *, /, %, AND, OR,
+     * XOR, NOT, NEG, SHL or SHR.
+     */
+    external fun nativeProgrammer(
+        bits: Int, signed: Boolean, radix: Int,
+        aText: String, bText: String, op: String, turkish: Boolean,
+    ): String
 }

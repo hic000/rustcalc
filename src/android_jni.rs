@@ -10,6 +10,7 @@ use crate::{
     formulas::{self, Format, Kind},
     i18n::Language,
     numfmt::NumberStyle,
+    programmer::{Op, Word},
     units,
 };
 use jni::{
@@ -255,6 +256,79 @@ pub extern "system" fn Java_com_hic000_ebcedcalc_RustCalc_nativeConvert<'local>(
             })
         }
         Err(error) => json!({"ok": false, "text": language.text(&error), "all": []}),
+    };
+    out(&mut env, json.to_string())
+}
+
+/// `RustCalc.programmer(bits, signed, radix, aText, bText, op, turkish)` —
+/// parse the operands in the chosen base, apply the operation ("" or "NONE"
+/// just converts), and return JSON `{ok, error, pattern, dec, hex, oct, bin,
+/// grouped}` for the resulting bit pattern, or `{ok:false, error}`.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_hic000_ebcedcalc_RustCalc_nativeProgrammer<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    bits: jint,
+    signed: jboolean,
+    radix: jint,
+    a_text: JString<'local>,
+    b_text: JString<'local>,
+    op: JString<'local>,
+    turkish: jboolean,
+) -> JString<'local> {
+    let language = language(turkish);
+    let word = Word {
+        bits: u32::try_from(bits).unwrap_or(64),
+        signed: signed != 0,
+    };
+    let radix = u32::try_from(radix).unwrap_or(10);
+    let a = string(&mut env, &a_text);
+    let b = string(&mut env, &b_text);
+    let op_name = string(&mut env, &op);
+    let fail = |error: String| json!({"ok": false, "error": language.text(&error)});
+    let result = word.parse(&a, radix).map_err(|error| error).and_then(|pa| {
+        let operation = match op_name.trim() {
+            "" | "NONE" => None,
+            "+" => Some(Op::Add),
+            "-" => Some(Op::Sub),
+            "*" => Some(Op::Mul),
+            "/" => Some(Op::Div),
+            "%" => Some(Op::Mod),
+            "AND" => Some(Op::And),
+            "OR" => Some(Op::Or),
+            "XOR" => Some(Op::Xor),
+            "NOT" => Some(Op::Not),
+            "NEG" => Some(Op::Neg),
+            "SHL" => Some(Op::Shl),
+            "SHR" => Some(Op::Shr),
+            _ => None,
+        };
+        match operation {
+            None => Ok(pa),
+            Some(Op::Not) => word.apply(Op::Not, pa, 0),
+            Some(Op::Neg) => word.apply(Op::Neg, pa, 0),
+            Some(operation) => word
+                .parse(&b, radix)
+                .and_then(|pb| word.apply(operation, pa, pb)),
+        }
+    });
+    let json = match result {
+        Ok(pattern) => {
+            let unsigned = Word {
+                bits: word.bits,
+                signed: false,
+            };
+            json!({
+                "ok": true,
+                "pattern": unsigned.format(pattern, 10),
+                "dec": word.format(pattern, 10),
+                "hex": word.format(pattern, 16),
+                "oct": word.format(pattern, 8),
+                "bin": word.format(pattern, 2),
+                "grouped": word.grouped_binary(pattern),
+            })
+        }
+        Err(error) => fail(error),
     };
     out(&mut env, json.to_string())
 }
