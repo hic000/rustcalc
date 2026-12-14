@@ -44,4 +44,14 @@ object RustCalc {
         bits: Int, signed: Boolean, radix: Int,
         aText: String, bText: String, op: String, turkish: Boolean,
     ): String
+
+    /**
+     * JSON {curves:[{segments,error?}], points:[{curve,x,y}],
+     * xTicks:[{v,label}], yTicks:[{v,label}]} for up to three expressions
+     * of x sampled in the viewport (center/span identical on both axes).
+     */
+    external fun nativePlot(
+        exprsJson: String, centerX: Double, centerY: Double, span: Double,
+        turkish: Boolean,
+    ): String
 }

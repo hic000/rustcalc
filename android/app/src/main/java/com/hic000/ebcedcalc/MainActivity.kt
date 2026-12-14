@@ -3,14 +3,18 @@ package com.hic000.ebcedcalc
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -29,13 +33,27 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.text.ExperimentalTextApi
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.drawText
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import org.json.JSONArray
@@ -77,6 +95,9 @@ private fun App() {
             TextButton(onClick = { tab = 3; formulaId = null }) {
                 Text(if (turkish) "Programcı" else "Programmer", fontWeight = if (tab == 3) androidx.compose.ui.text.font.FontWeight.Bold else null)
             }
+            TextButton(onClick = { tab = 4; formulaId = null }) {
+                Text(if (turkish) "Grafik" else "Plot", fontWeight = if (tab == 4) androidx.compose.ui.text.font.FontWeight.Bold else null)
+            }
         }
         if (tab == 0) {
             CalculatorScreen()
@@ -84,6 +105,8 @@ private fun App() {
             UnitsScreen()
         } else if (tab == 3) {
             ProgrammerScreen()
+        } else if (tab == 4) {
+            PlotScreen()
         } else if (formulaId == null) {
             FormulaListScreen { formulaId = it }
         } else {
@@ -373,6 +396,226 @@ private fun ProgrammerScreen() {
                 }
             }
         }
+    }
+}
+
+private data class PlotView(val cx: Double = 0.0, val cy: Double = 0.0, val span: Double = 10.0)
+
+@OptIn(ExperimentalTextApi::class)
+@Composable
+private fun PlotScreen() {
+    var f by remember { mutableStateOf("sin(x)") }
+    var g by remember { mutableStateOf("") }
+    var h by remember { mutableStateOf("") }
+    var view by remember { mutableStateOf(PlotView()) }
+    var dragPx by remember { mutableStateOf(Offset.Zero) }
+    var zoomAcc by remember { mutableStateOf(1f) }
+    var centroidPx by remember { mutableStateOf(Offset.Zero) }
+    var boxSize by remember { mutableStateOf(IntSize.Zero) }
+
+    fun commitGesture() {
+        val w = boxSize.width.toFloat().coerceAtLeast(1f)
+        val hgt = boxSize.height.toFloat().coerceAtLeast(1f)
+        val newSpan = (view.span * zoomAcc.toDouble()).coerceIn(1e-4, 1e6)
+        val applied = newSpan / view.span
+        val anchorX = view.cx - view.span + 2.0 * view.span * (centroidPx.x / w)
+        val anchorY = view.cy + view.span - 2.0 * view.span * (centroidPx.y / hgt)
+        var ncx = anchorX + (view.cx - anchorX) * applied
+        var ncy = anchorY + (view.cy - anchorY) * applied
+        ncx -= (dragPx.x / w) * 2.0 * newSpan
+        ncy -= (dragPx.y / hgt) * 2.0 * newSpan
+        view = PlotView(
+            ncx.coerceIn(-1e9, 1e9),
+            ncy.coerceIn(-1e9, 1e9),
+            newSpan,
+        )
+        dragPx = Offset.Zero
+        zoomAcc = 1f
+    }
+
+    // The 1.7 gestures API has no gesture-end callback: commit the preview
+    // transform into the viewport once the fingers rest for a moment.
+    LaunchedEffect(dragPx, zoomAcc) {
+        if (dragPx != Offset.Zero || zoomAcc != 1f) {
+            kotlinx.coroutines.delay(180)
+            commitGesture()
+        }
+    }
+
+    val plot = remember(f, g, h, view) {
+        JSONObject(
+            RustCalc.nativePlot(
+                JSONArray(listOf(f, g, h)).toString(), view.cx, view.cy, view.span, turkish,
+            ),
+        )
+    }
+    val curves = plot.optJSONArray("curves")
+    val curveColors = listOf(Color(0xFF3F51B5), Color(0xFFE91E63), Color(0xFF009688))
+    val labelStyle = TextStyle(fontSize = 10.sp, color = Color.Gray)
+    val textMeasurer = rememberTextMeasurer()
+
+    Column(
+        modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
+    ) {
+        Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+            Text(if (turkish) "Grafik" else "Plot a graph", fontSize = 24.sp)
+            TextButton(onClick = { view = PlotView() }) {
+                Text(if (turkish) "Sıfırla" else "Reset")
+            }
+            TextButton(onClick = {
+                view = view.copy(span = (view.span * 1.25).coerceIn(1e-4, 1e6))
+            }) { Text("−") }
+            TextButton(onClick = {
+                view = view.copy(span = (view.span * 0.8).coerceIn(1e-4, 1e6))
+            }) { Text("+") }
+        }
+        listOf(
+            Triple("f(x)", f) { v: String -> f = v },
+            Triple("g(x)", g) { v: String -> g = v },
+            Triple("h(x)", h) { v: String -> h = v },
+        ).forEachIndexed { index, (label, value, setter) ->
+            OutlinedTextField(
+                value = value,
+                onValueChange = setter,
+                label = { Text(label) },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+            )
+            val error = curves?.optJSONObject(index)?.optString("error") ?: ""
+            if (error.isNotEmpty()) {
+                Text(error, color = Color.Red)
+            }
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(340.dp)
+                .padding(top = 12.dp)
+                .border(1.dp, Color.LightGray)
+                .onSizeChanged { boxSize = it },
+        ) {
+            Canvas(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        translationX = dragPx.x
+                        translationY = dragPx.y
+                        scaleX = zoomAcc
+                        scaleY = zoomAcc
+                        if (size.width > 0f && size.height > 0f) {
+                            transformOrigin = TransformOrigin(
+                                centroidPx.x / size.width,
+                                centroidPx.y / size.height,
+                            )
+                        }
+                    }
+                    .pointerInput(f, g, h, view) {
+                        detectTapGestures(onDoubleTap = {
+                            view = PlotView()
+                            dragPx = Offset.Zero
+                            zoomAcc = 1f
+                        })
+                    }
+                    .pointerInput(f, g, h, view) {
+                        detectTransformGestures { centroid, pan, zoom, _ ->
+                            centroidPx = centroid
+                            dragPx += pan
+                            zoomAcc = (zoomAcc * zoom).coerceIn(0.05f, 20f)
+                        }
+                    },
+            ) {
+                val w = size.width
+                val hgt = size.height
+                fun px(x: Double) = ((x - (view.cx - view.span)) / (2.0 * view.span) * w).toFloat()
+                fun py(y: Double) = (hgt - (y - (view.cy - view.span)) / (2.0 * view.span) * hgt).toFloat()
+                fun inExpanded(x: Float, y: Float) =
+                    x.isFinite() && y.isFinite() && x >= -w && x <= 2 * w && y >= -hgt && y <= 2 * hgt
+
+                val grid = Color(0xFFE5E5E5)
+                val ticksX = plot.optJSONArray("xTicks")
+                if (ticksX != null) {
+                    for (i in 0 until ticksX.length()) {
+                        val tick = ticksX.getJSONObject(i)
+                        val x = px(tick.optDouble("v"))
+                        if (x in 0f..w) {
+                            drawLine(grid, Offset(x, 0f), Offset(x, hgt), 1f)
+                            val layout = textMeasurer.measure(tick.optString("label"), labelStyle)
+                            drawText(
+                                textMeasurer, tick.optString("label"),
+                                topLeft = Offset(x - layout.size.width / 2f, hgt - layout.size.height - 2f),
+                                style = labelStyle,
+                            )
+                        }
+                    }
+                }
+                val ticksY = plot.optJSONArray("yTicks")
+                if (ticksY != null) {
+                    for (i in 0 until ticksY.length()) {
+                        val tick = ticksY.getJSONObject(i)
+                        val y = py(tick.optDouble("v"))
+                        if (y in 0f..hgt) {
+                            drawLine(grid, Offset(0f, y), Offset(w, y), 1f)
+                            drawText(
+                                textMeasurer, tick.optString("label"),
+                                topLeft = Offset(4f, y - 6f),
+                                style = labelStyle,
+                            )
+                        }
+                    }
+                }
+                val zeroX = px(0.0)
+                if (zeroX in 0f..w) {
+                    drawLine(Color(0xFFBDBDBD), Offset(zeroX, 0f), Offset(zeroX, hgt), 2f)
+                }
+                val zeroY = py(0.0)
+                if (zeroY in 0f..hgt) {
+                    drawLine(Color(0xFFBDBDBD), Offset(0f, zeroY), Offset(w, zeroY), 2f)
+                }
+
+                clipRect {
+                    if (curves != null) {
+                        for (i in 0 until curves.length()) {
+                            val segments = curves.optJSONObject(i)?.optJSONArray("segments") ?: continue
+                            val color = curveColors[i % curveColors.size]
+                            for (s in 0 until segments.length()) {
+                                val segment = segments.getJSONArray(s)
+                                val path = Path()
+                                var penDown = false
+                                for (p in 0 until segment.length()) {
+                                    val point = segment.getJSONArray(p)
+                                    val x = px(point.optDouble(0))
+                                    val y = py(point.optDouble(1))
+                                    if (!inExpanded(x, y)) {
+                                        penDown = false
+                                        continue
+                                    }
+                                    if (penDown) path.lineTo(x, y) else path.moveTo(x, y)
+                                    penDown = true
+                                }
+                                drawPath(path, color, style = Stroke(2.5f))
+                            }
+                        }
+                    }
+                    val points = plot.optJSONArray("points")
+                    if (points != null) {
+                        for (i in 0 until points.length()) {
+                            val pt = points.getJSONObject(i)
+                            val x = px(pt.optDouble("x"))
+                            val y = py(pt.optDouble("y"))
+                            if (inExpanded(x, y)) {
+                                drawCircle(Color.Red, radius = 6f, center = Offset(x, y))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Text(
+            if (turkish) "Sürükle: kaydır · Kıskaç: yakınlaştır · Çift dokun: sıfırla"
+            else "Drag: pan · Pinch: zoom · Double-tap: reset",
+            color = Color.Gray,
+            modifier = Modifier.padding(top = 8.dp),
+        )
     }
 }
 

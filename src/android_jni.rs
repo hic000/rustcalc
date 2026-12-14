@@ -10,6 +10,7 @@ use crate::{
     formulas::{self, Format, Kind},
     i18n::Language,
     numfmt::NumberStyle,
+    plot::{self, Viewport},
     programmer::{Op, Word},
     units,
 };
@@ -18,6 +19,7 @@ use jni::{
     objects::{JClass, JString},
     sys::{jboolean, jint},
 };
+use rust_decimal::prelude::ToPrimitive;
 use serde_json::{Value as Json, json};
 
 fn language(turkish: jboolean) -> Language {
@@ -331,4 +333,121 @@ pub extern "system" fn Java_com_hic000_ebcedcalc_RustCalc_nativeProgrammer<'loca
         Err(error) => fail(error),
     };
     out(&mut env, json.to_string())
+}
+
+/// `RustCalc.plot(exprsJson, centerX, centerY, span, turkish)` — sample up to
+/// three functions of x (radians, as on the desktop) in a viewport and return
+/// JSON `{curves:[{error, segments:[[[x,y]…]…]}], points:[{curve, x, y}],
+/// xTicks:[{v,label}], yTicks:[{v,label}]}`. Points are roots (y = 0) and
+/// pairwise intersections, matching the desktop plot.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_hic000_ebcedcalc_RustCalc_nativePlot<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    exprs: JString<'local>,
+    center_x: f64,
+    center_y: f64,
+    span: f64,
+    turkish: jboolean,
+) -> JString<'local> {
+    let language = language(turkish);
+    let texts: Vec<String> = serde_json::from_str(&string(&mut env, &exprs)).unwrap_or_default();
+    let view = Viewport {
+        center_x,
+        center_y,
+        span,
+    }
+    .clamped();
+    let mut context = context();
+    context.angle = engine::Angle::Radians;
+    let compiled: Vec<Result<Option<engine::Expression>, String>> = texts
+        .iter()
+        .map(|text| {
+            if text.trim().is_empty() {
+                Ok(None)
+            } else {
+                engine::Expression::parse(text)
+                    .map(Some)
+                    .map_err(|error| language.text(&error.message))
+            }
+        })
+        .collect();
+    let sample = |expr: &engine::Expression, x: f64| {
+        let context = Context {
+            x: Some(rust_decimal::Decimal::try_from(x).ok()?),
+            ..context
+        };
+        expr.eval(&context, &Default::default())
+            .ok()?
+            .number
+            .to_f64()
+    };
+    let curves: Vec<Json> = compiled
+        .iter()
+        .map(|entry| match entry {
+            Ok(Some(expr)) => {
+                let segments: Vec<Json> = plot::sample(|x| sample(expr, x), &view, 300)
+                    .iter()
+                    .map(|segment| {
+                        Json::Array(segment.iter().map(|&(x, y)| json!([x, y])).collect())
+                    })
+                    .collect();
+                json!({"segments": segments})
+            }
+            Ok(None) => json!({"segments": []}),
+            Err(error) => json!({"segments": [], "error": error}),
+        })
+        .collect();
+    let mut points: Vec<Json> = Vec::new();
+    for (i, entry) in compiled.iter().enumerate() {
+        let Ok(Some(expr)) = entry else { continue };
+        for x in plot::roots(|x| sample(expr, x), view.x_range(), 300) {
+            points.push(json!({"curve": i, "x": x, "y": 0.0}));
+        }
+        for (_j, other) in compiled.iter().enumerate().skip(i + 1) {
+            let Ok(Some(other)) = other else { continue };
+            for x in plot::roots(
+                |x| Some(sample(expr, x)? - sample(other, x)?),
+                view.x_range(),
+                300,
+            ) {
+                if let Some(y) = sample(expr, x) {
+                    points.push(json!({"curve": i, "x": x, "y": y}));
+                }
+            }
+        }
+    }
+    let tick_list = |min: f64, max: f64| {
+        let step = plot::tick_step(max - min, 8);
+        plot::ticks(min, max, step)
+            .iter()
+            .map(|&v| {
+                let mut label = plot::tick_label(v, step);
+                if language == Language::Turkish {
+                    label = label.replace('.', ",");
+                }
+                json!({"v": v, "label": label})
+            })
+            .collect::<Vec<_>>()
+    };
+    let (x0, x1) = view.x_range();
+    let (y0, y1) = view.y_range();
+    let result = json!({
+        "curves": curves,
+        "points": points,
+        "xTicks": tick_list(x0, x1),
+        "yTicks": tick_list(y0, y1),
+    });
+    out(&mut env, result.to_string())
+}
+
+trait Clamped {
+    fn clamped(self) -> Viewport;
+}
+
+impl Clamped for Viewport {
+    fn clamped(mut self) -> Viewport {
+        self.clamp();
+        self
+    }
 }
