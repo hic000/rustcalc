@@ -31,8 +31,84 @@ fn language(turkish: jboolean) -> Language {
     }
 }
 
-fn context() -> Context {
+/// The phone's shared calculator state (named variables, `ans`, `mem`, angle),
+/// carried as JSON so every screen evaluates against the same notebook.
+struct PhoneState {
+    vars: engine::Variables,
+    ans: String,
+    mem: String,
+    deg: bool,
+}
+
+fn phone_state(text: &str) -> PhoneState {
+    let parsed: Json = serde_json::from_str(text).unwrap_or(Json::Null);
+    let get = |key: &str| {
+        parsed
+            .get(key)
+            .and_then(Json::as_str)
+            .unwrap_or_default()
+            .to_string()
+    };
+    let vars = parsed
+        .get("vars")
+        .and_then(Json::as_object)
+        .map(|object| {
+            object
+                .iter()
+                .filter_map(|(name, value)| {
+                    let raw = value.as_str()?;
+                    Some((
+                        name.to_lowercase(),
+                        Value::exact(raw.parse::<rust_decimal::Decimal>().ok()?),
+                    ))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    PhoneState {
+        vars,
+        ans: get("ans"),
+        mem: get("mem"),
+        deg: parsed.get("deg").and_then(Json::as_bool).unwrap_or(true),
+    }
+}
+
+fn notebook(language: Language, state: &PhoneState) -> crate::model::Notebook {
+    // Field-by-field: Notebook has a private field, so no struct literal.
+    let mut book = crate::model::Notebook::default();
+    book.language = language;
+    book.variables = state
+        .vars
+        .iter()
+        .map(|(name, value)| {
+            (
+                name.clone(),
+                crate::model::Variable {
+                    value: value.number.to_string(),
+                    approximate: value.approximate,
+                },
+            )
+        })
+        .collect();
+    book.answer = state.ans.clone();
+    book.memory = state.mem.clone();
+    book.angle = if state.deg {
+        engine::Angle::Degrees
+    } else {
+        engine::Angle::Radians
+    };
+    book
+}
+
+fn state_context(state: &PhoneState) -> Context {
     Context {
+        angle: if state.deg {
+            engine::Angle::Degrees
+        } else {
+            engine::Angle::Radians
+        },
+        memory: state.mem.parse().unwrap_or(rust_decimal::Decimal::ZERO),
+        ans: state.ans.parse().unwrap_or(rust_decimal::Decimal::ZERO),
         today: Some(dates::today()),
         ..Default::default()
     }
@@ -48,30 +124,46 @@ fn out<'local>(env: &mut JNIEnv<'local>, text: String) -> JString<'local> {
     env.new_string(text).unwrap_or_default()
 }
 
-/// `RustCalc.evaluate(expr, turkish)` — one calculator expression, formatted
-/// like a desktop result, or `Hata:`/`Error:` plus the message.
+/// `RustCalc.evaluate(expr, stateJson, turkish)` — one calculator expression
+/// against the shared phone state, returning JSON `{text, value, approximate,
+/// assign}`: `text` is formatted like a desktop result (or `Hata:`/`Error:`
+/// plus the message), `value` is the canonical decimal to store as the new
+/// `ans` (and as variable `assign` when the expression assigns one).
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_hic000_ebcedcalc_RustCalc_nativeEvaluate<'local>(
     mut env: JNIEnv<'local>,
     _class: JClass<'local>,
     expr: JString<'local>,
+    state_json: JString<'local>,
     turkish: jboolean,
 ) -> JString<'local> {
     let language = language(turkish);
     let text = string(&mut env, &expr);
-    let result = match engine::evaluate(text.trim(), context()) {
-        Ok(value) => formulas::format(value, Format::Number, language, NumberStyle::default())
-            .unwrap_or_else(|error| error),
+    let state = phone_state(&string(&mut env, &state_json));
+    let book = notebook(language, &state);
+    let result = match book.evaluate(text.trim()) {
+        Ok((assign, value)) => json!({
+            "text": formulas::format(value, Format::Number, language, NumberStyle::default())
+                .unwrap_or_else(|error| error),
+            "value": value.number.to_string(),
+            "approximate": value.approximate,
+            "assign": assign,
+        }),
         Err(error) => {
             let prefix = if language == Language::Turkish {
                 "Hata"
             } else {
                 "Error"
             };
-            format!("{prefix}: {}", language.text(&error.message))
+            json!({
+                "text": format!("{prefix}: {}", language.text(&error.message)),
+                "value": null,
+                "approximate": false,
+                "assign": null,
+            })
         }
     };
-    out(&mut env, result)
+    out(&mut env, result.to_string())
 }
 
 /// `RustCalc.formulaList(turkish)` — JSON array of `{id, name, category}`.
@@ -129,24 +221,27 @@ pub extern "system" fn Java_com_hic000_ebcedcalc_RustCalc_nativeFormulaMeta<'loc
     out(&mut env, meta.to_string())
 }
 
-/// `RustCalc.runFormula(id, valuesJson, turkish)` — evaluate one template with
-/// JSON-array-of-strings values; returns `{inputs:[{ok,error}], outputs:
-/// [{ok,text}], detail:[lines]}` with results formatted for the language.
+/// `RustCalc.runFormula(id, valuesJson, stateJson, turkish)` — evaluate one
+/// template with JSON-array-of-strings values; returns `{inputs:[{ok,error}],
+/// outputs: [{ok,text}], detail:[lines]}` with results formatted for the
+/// language, against the shared phone state's angle/ans/mem.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_hic000_ebcedcalc_RustCalc_nativeRunFormula<'local>(
     mut env: JNIEnv<'local>,
     _class: JClass<'local>,
     id: JString<'local>,
     values: JString<'local>,
+    state_json: JString<'local>,
     turkish: jboolean,
 ) -> JString<'local> {
     let language = language(turkish);
     let id = string(&mut env, &id);
     let values: Vec<String> = serde_json::from_str(&string(&mut env, &values)).unwrap_or_default();
+    let state = phone_state(&string(&mut env, &state_json));
     let Some(formula) = formulas::builtins().iter().find(|f| f.id == id) else {
         return out(&mut env, "{}".to_string());
     };
-    let run = formulas::run(formula, &values, context());
+    let run = formulas::run(formula, &values, state_context(&state));
     let describe = |result: &Result<engine::Value, String>| match result {
         Ok(value) => json!({"ok": true, "text": formulas::format(
             *value, Format::Number, language, NumberStyle::default())
@@ -197,10 +292,10 @@ pub extern "system" fn Java_com_hic000_ebcedcalc_RustCalc_nativeUnitCategories<'
     out(&mut env, Json::Array(categories).to_string())
 }
 
-/// `RustCalc.convert(expr, category, from, to, turkish)` — evaluate `expr`,
-/// convert it, and return JSON `{result, all:[{name, text}]}` where `result`
-/// is the formatted target amount (or an error message) and `all` lists the
-/// value in every unit of the category.
+/// `RustCalc.convert(expr, category, from, to, stateJson, turkish)` —
+/// evaluate `expr` against the shared state, convert it, and return JSON
+/// `{ok, text, all:[{index, name, text}]}` where `text` is the formatted
+/// target amount (or an error message) and `all` lists every unit.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_hic000_ebcedcalc_RustCalc_nativeConvert<'local>(
     mut env: JNIEnv<'local>,
@@ -209,10 +304,12 @@ pub extern "system" fn Java_com_hic000_ebcedcalc_RustCalc_nativeConvert<'local>(
     category: jint,
     from: jint,
     to: jint,
+    state_json: JString<'local>,
     turkish: jboolean,
 ) -> JString<'local> {
     let language = language(turkish);
     let text = string(&mut env, &expr);
+    let state = phone_state(&string(&mut env, &state_json));
     let format = |value: rust_decimal::Decimal| {
         formulas::format(
             Value::exact(value),
@@ -222,8 +319,9 @@ pub extern "system" fn Java_com_hic000_ebcedcalc_RustCalc_nativeConvert<'local>(
         )
         .unwrap_or_else(|error| error)
     };
-    let result = engine::evaluate(text.trim(), context())
-        .map(|value| value.number)
+    let result = notebook(language, &state)
+        .evaluate(text.trim())
+        .map(|(_, value)| value.number)
         .map_err(|error| error.message)
         .and_then(|value| {
             units::convert(
@@ -336,9 +434,10 @@ pub extern "system" fn Java_com_hic000_ebcedcalc_RustCalc_nativeProgrammer<'loca
     out(&mut env, json.to_string())
 }
 
-/// `RustCalc.plot(exprsJson, centerX, centerY, span, turkish)` — sample up to
-/// three functions of x (radians, as on the desktop) in a viewport and return
-/// JSON `{curves:[{error, segments:[[[x,y]…]…]}], points:[{curve, x, y}],
+/// `RustCalc.plot(exprsJson, centerX, centerY, span, stateJson, turkish)` —
+/// sample up to three functions of x (radians, as on the desktop; named
+/// variables come from the shared state) in a viewport and return JSON
+/// `{curves:[{error, segments:[[[x,y]…]…]}], points:[{curve, x, y}],
 /// xTicks:[{v,label}], yTicks:[{v,label}]}`. Points are roots (y = 0) and
 /// pairwise intersections, matching the desktop plot.
 #[unsafe(no_mangle)]
@@ -349,9 +448,11 @@ pub extern "system" fn Java_com_hic000_ebcedcalc_RustCalc_nativePlot<'local>(
     center_x: f64,
     center_y: f64,
     span: f64,
+    state_json: JString<'local>,
     turkish: jboolean,
 ) -> JString<'local> {
     let language = language(turkish);
+    let state = phone_state(&string(&mut env, &state_json));
     let texts: Vec<String> = serde_json::from_str(&string(&mut env, &exprs)).unwrap_or_default();
     let view = Viewport {
         center_x,
@@ -359,7 +460,7 @@ pub extern "system" fn Java_com_hic000_ebcedcalc_RustCalc_nativePlot<'local>(
         span,
     }
     .clamped();
-    let mut context = context();
+    let mut context = state_context(&state);
     context.angle = engine::Angle::Radians;
     let compiled: Vec<Result<Option<engine::Expression>, String>> = texts
         .iter()
@@ -378,10 +479,7 @@ pub extern "system" fn Java_com_hic000_ebcedcalc_RustCalc_nativePlot<'local>(
             x: Some(rust_decimal::Decimal::try_from(x).ok()?),
             ..context
         };
-        expr.eval(&context, &Default::default())
-            .ok()?
-            .number
-            .to_f64()
+        expr.eval(&context, &state.vars).ok()?.number.to_f64()
     };
     let curves: Vec<Json> = compiled
         .iter()
@@ -442,21 +540,24 @@ pub extern "system" fn Java_com_hic000_ebcedcalc_RustCalc_nativePlot<'local>(
     out(&mut env, result.to_string())
 }
 
-/// `RustCalc.notes(text, turkish)` — evaluate a Math notes page (one result
-/// per line, with assignments, `ans` chaining and `500 usd to try` style
-/// conversions) and return a JSON array of `{kind, text}` aligned with the
-/// lines: kind is "note", "result" or "error".
+/// `RustCalc.notes(text, stateJson, turkish)` — evaluate a Math notes page
+/// (one result per line, with assignments, `ans` chaining and
+/// `500 usd to try` style conversions) against the shared state, and return
+/// a JSON array of `{kind, text}` aligned with the lines: kind is "note",
+/// "result" or "error". Page assignments stay local to the page, as on the
+/// desktop.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_hic000_ebcedcalc_RustCalc_nativeNotes<'local>(
     mut env: JNIEnv<'local>,
     _class: JClass<'local>,
     text: JString<'local>,
+    state_json: JString<'local>,
     turkish: jboolean,
 ) -> JString<'local> {
     let language = language(turkish);
     let text = string(&mut env, &text);
-    let mut book = crate::model::Notebook::default();
-    book.language = language;
+    let state = phone_state(&string(&mut env, &state_json));
+    let book = notebook(language, &state);
     let lines = notes::evaluate(&text, &book, &Rates::load(None));
     let result: Vec<Json> = lines
         .iter()

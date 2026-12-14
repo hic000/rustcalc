@@ -68,6 +68,7 @@ private val turkish: Boolean
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        PhoneState.init(applicationContext)
         setContent {
             MaterialTheme {
                 Surface(modifier = Modifier.fillMaxSize()) {
@@ -123,16 +124,110 @@ private fun App() {
 
 @Composable
 private fun CalculatorScreen() {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val historyPrefs = remember { context.getSharedPreferences("rustcalc-history", 0) }
     var expr by remember { mutableStateOf("") }
-    val result = if (expr.isBlank()) "" else RustCalc.nativeEvaluate(expr.trim(), turkish)
-    Column(modifier = Modifier.padding(16.dp)) {
+    var history by remember {
+        mutableStateOf<List<Pair<String, String>>>(
+            try {
+                val array = JSONArray(historyPrefs.getString("items", "[]"))
+                List(array.length()) { i ->
+                    val obj = array.getJSONObject(i)
+                    obj.optString("e") to obj.optString("r")
+                }
+            } catch (e: Exception) {
+                emptyList()
+            },
+        )
+    }
+    // Evaluate in an effect keyed only by the expression and angle unit, so
+    // recording the new `ans` afterwards cannot re-trigger evaluation (an
+    // expression like "ans+1" would otherwise loop forever).
+    var evaluated by remember { mutableStateOf<JSONObject?>(null) }
+    LaunchedEffect(expr, PhoneState.deg) {
+        evaluated = if (expr.isBlank()) null else JSONObject(
+            RustCalc.nativeEvaluate(expr.trim(), PhoneState.json(), turkish),
+        )
+    }
+    LaunchedEffect(evaluated) {
+        val obj = evaluated
+        val value = obj?.optString("value")?.takeIf { obj.has("value") && !obj.isNull("value") }
+        if (!value.isNullOrEmpty()) {
+            PhoneState.record(value, obj.optString("assign").takeIf { it.isNotEmpty() })
+        }
+    }
+    val resultText = evaluated?.optString("text") ?: ""
+    val resultValue = evaluated?.let { obj ->
+        obj.optString("value")?.takeIf { obj.has("value") && !obj.isNull("value") }
+    }
+    fun saveHistory() {
+        val item = expr.trim() to resultText
+        if (item.first.isEmpty() || item.second.isEmpty()) {
+            return
+        }
+        history = (listOf(item) + history).distinctBy { it.first }.take(50)
+        val array = JSONArray()
+        history.forEach { (e, r) -> array.put(JSONObject().put("e", e).put("r", r)) }
+        historyPrefs.edit().putString("items", array.toString()).apply()
+    }
+
+    Column(
+        modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
+    ) {
+        Row {
+            TextButton(onClick = { PhoneState.updateDeg(true) }) {
+                Text("DEG", fontWeight = if (PhoneState.deg) androidx.compose.ui.text.font.FontWeight.Bold else null)
+            }
+            TextButton(onClick = { PhoneState.updateDeg(false) }) {
+                Text("RAD", fontWeight = if (!PhoneState.deg) androidx.compose.ui.text.font.FontWeight.Bold else null)
+            }
+            if (PhoneState.ans.isNotEmpty()) {
+                Text("ans = ${PhoneState.ans}", color = Color.Gray, modifier = Modifier.padding(start = 12.dp, top = 12.dp))
+            }
+            if (PhoneState.mem.isNotEmpty()) {
+                Text("mem = ${PhoneState.mem}", color = Color.Gray, modifier = Modifier.padding(start = 12.dp, top = 12.dp))
+            }
+        }
         OutlinedTextField(
             value = expr,
             onValueChange = { expr = it },
             label = { Text(if (turkish) "İfade" else "Expression") },
             modifier = Modifier.fillMaxWidth(),
         )
-        Text(result, fontSize = 32.sp, modifier = Modifier.padding(top = 16.dp))
+        Text(resultText, fontSize = 32.sp, modifier = Modifier.padding(top = 16.dp))
+        Row(modifier = Modifier.padding(top = 8.dp)) {
+            TextButton(onClick = { saveHistory() }) {
+                Text(if (turkish) "Geçmişe kaydet" else "Save to history")
+            }
+            TextButton(
+                onClick = { resultValue?.let { PhoneState.updateMem(it) } },
+                enabled = !resultValue.isNullOrEmpty(),
+            ) { Text(if (turkish) "Hafızaya al (MS)" else "Store (MS)") }
+            TextButton(onClick = { PhoneState.updateMem("") }) {
+                Text(if (turkish) "Hafızayı temizle (MC)" else "Clear memory (MC)")
+            }
+        }
+        if (history.isNotEmpty()) {
+            Text(if (turkish) "Geçmiş" else "History", color = Color.Gray, modifier = Modifier.padding(top = 16.dp))
+            for ((savedExpr, savedResult) in history) {
+                Text(
+                    "$savedExpr = $savedResult",
+                    modifier = Modifier.fillMaxWidth().clickable { expr = savedExpr }.padding(vertical = 6.dp),
+                )
+            }
+            TextButton(
+                onClick = {
+                    history = emptyList()
+                    historyPrefs.edit().remove("items").apply()
+                },
+            ) { Text(if (turkish) "Geçmişi temizle" else "Clear history") }
+        }
+        if (PhoneState.vars.isNotEmpty()) {
+            Text(if (turkish) "Değişkenler" else "Variables", color = Color.Gray, modifier = Modifier.padding(top = 16.dp))
+            PhoneState.vars.forEach { (name, value) ->
+                Text("$name = $value", modifier = Modifier.padding(vertical = 2.dp))
+            }
+        }
     }
 }
 
@@ -169,7 +264,7 @@ private fun FormulaDetailScreen(id: String, onBack: () -> Unit) {
         mutableStateOf(List(inputSpecs.length()) { i -> inputSpecs.getJSONObject(i).optString("default") })
     }
     val run = remember(id, values) {
-        JSONObject(RustCalc.nativeRunFormula(id, JSONArray(values).toString(), turkish))
+        JSONObject(RustCalc.nativeRunFormula(id, JSONArray(values).toString(), PhoneState.json(), turkish))
     }
     val inputResults = run.optJSONArray("inputs")
     val outputResults = run.optJSONArray("outputs")
@@ -236,7 +331,7 @@ private fun UnitsScreen() {
     var value by remember { mutableStateOf("") }
     val units = categories[category]
     val converted = if (value.isBlank()) null
-        else JSONObject(RustCalc.nativeConvert(value.trim(), category, from, to, turkish))
+        else JSONObject(RustCalc.nativeConvert(value.trim(), category, from, to, PhoneState.json(), turkish))
 
     Column(
         modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
@@ -451,7 +546,7 @@ private fun PlotScreen() {
     val plot = remember(f, g, h, view) {
         JSONObject(
             RustCalc.nativePlot(
-                JSONArray(listOf(f, g, h)).toString(), view.cx, view.cy, view.span, turkish,
+                JSONArray(listOf(f, g, h)).toString(), view.cx, view.cy, view.span, PhoneState.json(), turkish,
             ),
         )
     }
@@ -629,22 +724,40 @@ private fun PlotScreen() {
 private fun NotesScreen() {
     val context = androidx.compose.ui.platform.LocalContext.current
     val prefs = remember { context.getSharedPreferences("rustcalc-notes", 0) }
-    var text by remember {
-        val sample = listOf(
-            "# " + if (turkish) "Notlar — her satır canlı hesaplanır" else "Notes — every line calculates live",
-            "price = 80",
-            "price + 10%",
-            "36 km/h to m/s",
-            "500 usd to try",
-        ).joinToString("\n")
-        mutableStateOf(prefs.getString("page", null) ?: sample)
+    // Pages persist as a JSON array of texts plus the active index; a legacy
+    // single "page" value migrates to the first page.
+    var pages by remember {
+        val stored = prefs.getString("pages", null)
+        val initial = if (stored != null) {
+            try {
+                val array = JSONArray(stored)
+                List(array.length()) { array.optString(it) }.ifEmpty { listOf("") }
+            } catch (e: Exception) {
+                listOf("")
+            }
+        } else {
+            val legacy = prefs.getString("page", null)
+            val sample = listOf(
+                "# " + if (turkish) "Notlar — her satır canlı hesaplanır" else "Notes — every line calculates live",
+                "price = 80",
+                "price + 10%",
+                "36 km/h to m/s",
+                "500 usd to try",
+            ).joinToString("\n")
+            listOf(legacy ?: sample)
+        }
+        mutableStateOf(initial)
     }
-    LaunchedEffect(text) {
+    var active by remember { mutableIntStateOf(prefs.getInt("active", 0).coerceIn(0, pages.lastIndex.coerceAtLeast(0))) }
+    LaunchedEffect(pages, active) {
         kotlinx.coroutines.delay(400)
-        prefs.edit().putString("page", text).apply()
+        val array = JSONArray()
+        pages.forEach { array.put(it) }
+        prefs.edit().putString("pages", array.toString()).putInt("active", active).apply()
     }
+    val text = pages[active]
     val lines = remember(text) {
-        val array = JSONArray(RustCalc.nativeNotes(text, turkish))
+        val array = JSONArray(RustCalc.nativeNotes(text, PhoneState.json(), turkish))
         List(array.length()) { i ->
             val obj = array.getJSONObject(i)
             obj.optString("kind") to obj.optString("text")
@@ -656,9 +769,30 @@ private fun NotesScreen() {
         modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
     ) {
         Text(if (turkish) "Math notes" else "Math notes", fontSize = 24.sp)
+        Row(modifier = Modifier.padding(top = 8.dp)) {
+            pages.forEachIndexed { i, _ ->
+                TextButton(onClick = { active = i }) {
+                    Text(
+                        (i + 1).toString(),
+                        fontWeight = if (active == i) androidx.compose.ui.text.font.FontWeight.Bold else null,
+                    )
+                }
+            }
+            TextButton(onClick = {
+                pages = pages + ""
+                active = pages.lastIndex
+            }) { Text("+ " + if (turkish) "Yeni sayfa" else "New page") }
+            if (pages.size > 1) {
+                TextButton(onClick = {
+                    val remaining = pages.filterIndexed { i, _ -> i != active }
+                    pages = remaining
+                    active = active.coerceAtMost(remaining.lastIndex)
+                }) { Text(if (turkish) "Sayfayı sil" else "Delete page") }
+            }
+        }
         OutlinedTextField(
             value = text,
-            onValueChange = { text = it },
+            onValueChange = { changed -> pages = pages.mapIndexed { i, p -> if (i == active) changed else p } },
             label = { Text(if (turkish) "Sayfa" else "Page") },
             modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
             minLines = 6,

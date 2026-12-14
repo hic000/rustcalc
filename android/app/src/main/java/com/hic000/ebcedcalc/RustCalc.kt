@@ -12,8 +12,11 @@ object RustCalc {
         System.loadLibrary("rustcalc")
     }
 
-    /** One expression, formatted for the language, or an error message. */
-    external fun nativeEvaluate(expr: String, turkish: Boolean): String
+    /**
+     * One expression against the shared state [stateJson]; returns JSON
+     * {text, value, approximate, assign} formatted for the language.
+     */
+    external fun nativeEvaluate(expr: String, stateJson: String, turkish: Boolean): String
 
     /** JSON array of {id, name, category} for every bundled template. */
     external fun nativeFormulaList(turkish: Boolean): String
@@ -25,14 +28,17 @@ object RustCalc {
      * JSON {inputs:[{ok,text}], outputs:[{ok,text}], detail:[lines]} for one
      * template; [valuesJson] is a JSON array of input strings.
      */
-    external fun nativeRunFormula(id: String, valuesJson: String, turkish: Boolean): String
+    external fun nativeRunFormula(
+        id: String, valuesJson: String, stateJson: String, turkish: Boolean,
+    ): String
 
     /** JSON array of {name, units:[{name, symbol}]} for every category. */
     external fun nativeUnitCategories(turkish: Boolean): String
 
     /** JSON {ok, text, all:[{name, text}]} for one conversion. */
     external fun nativeConvert(
-        expr: String, category: Int, from: Int, to: Int, turkish: Boolean,
+        expr: String, category: Int, from: Int, to: Int,
+        stateJson: String, turkish: Boolean,
     ): String
 
     /**
@@ -52,12 +58,12 @@ object RustCalc {
      */
     external fun nativePlot(
         exprsJson: String, centerX: Double, centerY: Double, span: Double,
-        turkish: Boolean,
+        stateJson: String, turkish: Boolean,
     ): String
 
     /**
      * JSON array of {kind, text} per line ("note" | "result" | "error") for
      * a Math notes page: assignments, ans chaining and conversions included.
      */
-    external fun nativeNotes(text: String, turkish: Boolean): String
+    external fun nativeNotes(text: String, stateJson: String, turkish: Boolean): String
 }
