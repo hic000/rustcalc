@@ -98,6 +98,9 @@ private fun App() {
             TextButton(onClick = { tab = 4; formulaId = null }) {
                 Text(if (turkish) "Grafik" else "Plot", fontWeight = if (tab == 4) androidx.compose.ui.text.font.FontWeight.Bold else null)
             }
+            TextButton(onClick = { tab = 5; formulaId = null }) {
+                Text(if (turkish) "Notlar" else "Notes", fontWeight = if (tab == 5) androidx.compose.ui.text.font.FontWeight.Bold else null)
+            }
         }
         if (tab == 0) {
             CalculatorScreen()
@@ -107,6 +110,8 @@ private fun App() {
             ProgrammerScreen()
         } else if (tab == 4) {
             PlotScreen()
+        } else if (tab == 5) {
+            NotesScreen()
         } else if (formulaId == null) {
             FormulaListScreen { formulaId = it }
         } else {
@@ -616,6 +621,64 @@ private fun PlotScreen() {
             color = Color.Gray,
             modifier = Modifier.padding(top = 8.dp),
         )
+    }
+}
+
+@Composable
+private fun NotesScreen() {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val prefs = remember { context.getSharedPreferences("rustcalc-notes", 0) }
+    var text by remember {
+        val sample = listOf(
+            "# " + if (turkish) "Notlar — her satır canlı hesaplanır" else "Notes — every line calculates live",
+            "price = 80",
+            "price + 10%",
+            "36 km/h to m/s",
+            "500 usd to try",
+        ).joinToString("\n")
+        mutableStateOf(prefs.getString("page", null) ?: sample)
+    }
+    LaunchedEffect(text) {
+        kotlinx.coroutines.delay(400)
+        prefs.edit().putString("page", text).apply()
+    }
+    val lines = remember(text) {
+        val array = JSONArray(RustCalc.nativeNotes(text, turkish))
+        List(array.length()) { i ->
+            val obj = array.getJSONObject(i)
+            obj.optString("kind") to obj.optString("text")
+        }
+    }
+    val sourceLines = text.split("\n")
+
+    Column(
+        modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
+    ) {
+        Text(if (turkish) "Math notes" else "Math notes", fontSize = 24.sp)
+        OutlinedTextField(
+            value = text,
+            onValueChange = { text = it },
+            label = { Text(if (turkish) "Sayfa" else "Page") },
+            modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
+            minLines = 6,
+        )
+        for (i in sourceLines.indices) {
+            val (kind, resultText) = lines.getOrElse(i) { "note" to "" }
+            Row(modifier = Modifier.fillMaxWidth().padding(top = 6.dp)) {
+                Text(
+                    sourceLines[i],
+                    modifier = Modifier.weight(1f),
+                    color = if (kind == "note") Color.Gray else Color.Unspecified,
+                )
+                if (kind != "note") {
+                    Text(
+                        resultText,
+                        color = if (kind == "error") Color.Red else Color(0xFF2E7D32),
+                        modifier = Modifier.padding(start = 12.dp),
+                    )
+                }
+            }
+        }
     }
 }
 

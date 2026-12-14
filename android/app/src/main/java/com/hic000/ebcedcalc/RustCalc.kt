@@ -54,4 +54,10 @@ object RustCalc {
         exprsJson: String, centerX: Double, centerY: Double, span: Double,
         turkish: Boolean,
     ): String
+
+    /**
+     * JSON array of {kind, text} per line ("note" | "result" | "error") for
+     * a Math notes page: assignments, ans chaining and conversions included.
+     */
+    external fun nativeNotes(text: String, turkish: Boolean): String
 }

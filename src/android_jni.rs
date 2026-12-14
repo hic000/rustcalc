@@ -9,6 +9,7 @@ use crate::{
     engine::{self, Context, Value},
     formulas::{self, Format, Kind},
     i18n::Language,
+    notes::{self, Line, Rates},
     numfmt::NumberStyle,
     plot::{self, Viewport},
     programmer::{Op, Word},
@@ -439,6 +440,33 @@ pub extern "system" fn Java_com_hic000_ebcedcalc_RustCalc_nativePlot<'local>(
         "yTicks": tick_list(y0, y1),
     });
     out(&mut env, result.to_string())
+}
+
+/// `RustCalc.notes(text, turkish)` — evaluate a Math notes page (one result
+/// per line, with assignments, `ans` chaining and `500 usd to try` style
+/// conversions) and return a JSON array of `{kind, text}` aligned with the
+/// lines: kind is "note", "result" or "error".
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_hic000_ebcedcalc_RustCalc_nativeNotes<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    text: JString<'local>,
+    turkish: jboolean,
+) -> JString<'local> {
+    let language = language(turkish);
+    let text = string(&mut env, &text);
+    let mut book = crate::model::Notebook::default();
+    book.language = language;
+    let lines = notes::evaluate(&text, &book, &Rates::load(None));
+    let result: Vec<Json> = lines
+        .iter()
+        .map(|line| match line {
+            Line::Note => json!({"kind": "note", "text": ""}),
+            Line::Result(text) => json!({"kind": "result", "text": text}),
+            Line::Error(text) => json!({"kind": "error", "text": text}),
+        })
+        .collect();
+    out(&mut env, Json::Array(result).to_string())
 }
 
 trait Clamped {
