@@ -16,13 +16,16 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: android-actions/setup-android@v3
-      - name: Install NDK
-        run: sdkmanager "ndk;28.2.13676358"
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: "17"
+      # The ubuntu runner image ships the Android SDK + sdkmanager; only the
+      # NDK is missing. (setup-android@v3 was unreliable here.)
+      - name: Install NDK
+        run: |
+          yes | "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" --licenses || true
+          "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" "ndk;28.2.13676358"
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-linux-android
