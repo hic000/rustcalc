@@ -166,43 +166,61 @@ pub extern "system" fn Java_com_hic000_ebcedcalc_RustCalc_nativeEvaluate<'local>
     out(&mut env, result.to_string())
 }
 
-/// `RustCalc.formulaList(turkish)` — JSON array of `{id, name, category}`.
+fn custom_formulas(text: &str) -> Vec<formulas::Formula> {
+    serde_json::from_str(text).unwrap_or_default()
+}
+
+fn all_formulas(custom: &[formulas::Formula]) -> Vec<&formulas::Formula> {
+    formulas::builtins().iter().chain(custom.iter()).collect()
+}
+
+/// `RustCalc.formulaList(customJson, turkish)` — JSON array of `{id, name,
+/// category, custom}` for the built-in templates plus the phone's own.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_hic000_ebcedcalc_RustCalc_nativeFormulaList<'local>(
     mut env: JNIEnv<'local>,
     _class: JClass<'local>,
+    custom_json: JString<'local>,
     turkish: jboolean,
 ) -> JString<'local> {
     let language = language(turkish);
-    let list: Vec<Json> = formulas::builtins()
+    let custom = custom_formulas(&string(&mut env, &custom_json));
+    let list: Vec<Json> = all_formulas(&custom)
         .iter()
         .map(|f| {
             json!({
                 "id": f.id,
                 "name": language.text(&f.name),
                 "category": language.text(&f.category),
+                "custom": !formulas::is_builtin(&f.id),
             })
         })
         .collect();
     out(&mut env, Json::Array(list).to_string())
 }
 
-/// `RustCalc.formulaMeta(id, turkish)` — JSON `{name, description, inputs,
-/// outputs}` for one template, or `{}` when the id is unknown.
+/// `RustCalc.formulaMeta(id, customJson, turkish)` — JSON `{name, category,
+/// description, inputs, outputs}` for one template (built-in or custom), or
+/// `{}` when the id is unknown. Outputs carry name/expression/format/unit so
+/// the editor can prefill from any template.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_hic000_ebcedcalc_RustCalc_nativeFormulaMeta<'local>(
     mut env: JNIEnv<'local>,
     _class: JClass<'local>,
     id: JString<'local>,
+    custom_json: JString<'local>,
     turkish: jboolean,
 ) -> JString<'local> {
     let language = language(turkish);
     let id = string(&mut env, &id);
-    let Some(formula) = formulas::builtins().iter().find(|f| f.id == id) else {
+    let custom = custom_formulas(&string(&mut env, &custom_json));
+    let Some(formula) = all_formulas(&custom).into_iter().find(|f| f.id == id) else {
         return out(&mut env, "{}".to_string());
     };
     let meta = json!({
+        "id": formula.id,
         "name": language.text(&formula.name),
+        "category": language.text(&formula.category),
         "description": language.text(&formula.description),
         "inputs": formula.inputs.iter().map(|field| json!({
             "name": field.name,
@@ -215,16 +233,27 @@ pub extern "system" fn Java_com_hic000_ebcedcalc_RustCalc_nativeFormulaMeta<'loc
             "default": field.default,
         })).collect::<Vec<_>>(),
         "outputs": formula.outputs.iter().map(|output| json!({
+            "name": output.name,
             "label": language.text(&output.label),
+            "expression": output.expression,
+            "format": match output.format {
+                Format::Number => "number",
+                Format::Money => "money",
+                Format::Percent => "percent",
+                Format::Date => "date",
+                Format::Weekday => "weekday",
+            },
+            "unit": output.unit,
         })).collect::<Vec<_>>(),
     });
     out(&mut env, meta.to_string())
 }
 
-/// `RustCalc.runFormula(id, valuesJson, stateJson, turkish)` — evaluate one
-/// template with JSON-array-of-strings values; returns `{inputs:[{ok,error}],
-/// outputs: [{ok,text}], detail:[lines]}` with results formatted for the
-/// language, against the shared phone state's angle/ans/mem.
+/// `RustCalc.runFormula(id, valuesJson, stateJson, customJson, turkish)` —
+/// evaluate one template (built-in or custom) with JSON-array-of-strings
+/// values; returns `{inputs:[{ok,error}], outputs: [{ok,text}],
+/// detail:[lines]}` with results formatted for the language, against the
+/// shared phone state's angle/ans/mem.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_hic000_ebcedcalc_RustCalc_nativeRunFormula<'local>(
     mut env: JNIEnv<'local>,
@@ -232,15 +261,22 @@ pub extern "system" fn Java_com_hic000_ebcedcalc_RustCalc_nativeRunFormula<'loca
     id: JString<'local>,
     values: JString<'local>,
     state_json: JString<'local>,
+    custom_json: JString<'local>,
     turkish: jboolean,
 ) -> JString<'local> {
     let language = language(turkish);
     let id = string(&mut env, &id);
     let values: Vec<String> = serde_json::from_str(&string(&mut env, &values)).unwrap_or_default();
     let state = phone_state(&string(&mut env, &state_json));
-    let Some(formula) = formulas::builtins().iter().find(|f| f.id == id) else {
+    let custom = custom_formulas(&string(&mut env, &custom_json));
+    let Some(formula) = all_formulas(&custom)
+        .into_iter()
+        .find(|f| f.id == id)
+        .cloned()
+    else {
         return out(&mut env, "{}".to_string());
     };
+    let formula = &formula;
     let run = formulas::run(formula, &values, state_context(&state));
     let describe = |result: &Result<engine::Value, String>| match result {
         Ok(value) => json!({"ok": true, "text": formulas::format(
@@ -568,6 +604,28 @@ pub extern "system" fn Java_com_hic000_ebcedcalc_RustCalc_nativeNotes<'local>(
         })
         .collect();
     out(&mut env, Json::Array(result).to_string())
+}
+
+/// `RustCalc.validateFormula(formulaJson, turkish)` — validate one custom
+/// formula (same rules as the desktop editor); returns "" when valid, else
+/// the translated error message.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_hic000_ebcedcalc_RustCalc_nativeValidateFormula<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    formula_json: JString<'local>,
+    turkish: jboolean,
+) -> JString<'local> {
+    let language = language(turkish);
+    let text = string(&mut env, &formula_json);
+    let result = match serde_json::from_str::<formulas::Formula>(&text) {
+        Ok(formula) => match formulas::validate(&formula) {
+            Ok(()) => String::new(),
+            Err(error) => language.text(&error),
+        },
+        Err(_) => language.text("This is not a RustCalc formula file"),
+    };
+    out(&mut env, result)
 }
 
 trait Clamped {

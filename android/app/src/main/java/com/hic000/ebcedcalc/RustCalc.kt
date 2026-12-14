@@ -18,18 +18,22 @@ object RustCalc {
      */
     external fun nativeEvaluate(expr: String, stateJson: String, turkish: Boolean): String
 
-    /** JSON array of {id, name, category} for every bundled template. */
-    external fun nativeFormulaList(turkish: Boolean): String
+    /** JSON array of {id, name, category, custom} for built-in + own templates. */
+    external fun nativeFormulaList(customJson: String, turkish: Boolean): String
 
-    /** JSON {name, description, inputs[], outputs[]} for one template id. */
-    external fun nativeFormulaMeta(id: String, turkish: Boolean): String
+    /** JSON {id, name, category, description, inputs[], outputs[]} for one template id. */
+    external fun nativeFormulaMeta(id: String, customJson: String, turkish: Boolean): String
+
+    /** "" when the formula JSON is valid, else the (translated) error. */
+    external fun nativeValidateFormula(formulaJson: String, turkish: Boolean): String
 
     /**
      * JSON {inputs:[{ok,text}], outputs:[{ok,text}], detail:[lines]} for one
      * template; [valuesJson] is a JSON array of input strings.
      */
     external fun nativeRunFormula(
-        id: String, valuesJson: String, stateJson: String, turkish: Boolean,
+        id: String, valuesJson: String, stateJson: String,
+        customJson: String, turkish: Boolean,
     ): String
 
     /** JSON array of {name, units:[{name, symbol}]} for every category. */

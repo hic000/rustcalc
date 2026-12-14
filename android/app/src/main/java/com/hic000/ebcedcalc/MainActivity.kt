@@ -69,6 +69,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         PhoneState.init(applicationContext)
+        CustomFormulas.init(applicationContext)
         setContent {
             MaterialTheme {
                 Surface(modifier = Modifier.fillMaxSize()) {
@@ -83,6 +84,9 @@ class MainActivity : ComponentActivity() {
 private fun App() {
     var tab by remember { mutableStateOf(0) }
     var formulaId by remember { mutableStateOf<String?>(null) }
+    var formulaCustom by remember { mutableStateOf(false) }
+    var editorJson by remember { mutableStateOf<String?>(null) }
+    var showEditor by remember { mutableStateOf(false) }
     Column(modifier = Modifier.fillMaxSize().statusBarsPadding()) {
         // Six tabs do not fit a phone width: the tab bar scrolls sideways.
         val tabs = listOf(
@@ -95,7 +99,7 @@ private fun App() {
         )
         LazyRow {
             itemsIndexed(tabs) { index, label ->
-                TextButton(onClick = { tab = index; if (index != 1) formulaId = null }) {
+                TextButton(onClick = { tab = index; if (index != 1) { formulaId = null; showEditor = false } }) {
                     Text(
                         label,
                         maxLines = 1,
@@ -114,10 +118,41 @@ private fun App() {
             PlotScreen()
         } else if (tab == 5) {
             NotesScreen()
+        } else if (showEditor) {
+            FormulaEditorScreen(
+                initialJson = editorJson,
+                onCancel = { showEditor = false },
+                onSaved = { savedId ->
+                    showEditor = false
+                    formulaId = savedId
+                    formulaCustom = true
+                },
+            )
         } else if (formulaId == null) {
-            FormulaListScreen { formulaId = it }
+            FormulaListScreen(
+                onPick = { id, custom ->
+                    formulaId = id
+                    formulaCustom = custom
+                },
+                onNew = {
+                    editorJson = null
+                    showEditor = true
+                },
+            )
         } else {
-            FormulaDetailScreen(formulaId!!) { formulaId = null }
+            FormulaDetailScreen(
+                id = formulaId!!,
+                custom = formulaCustom,
+                onBack = { formulaId = null },
+                onEdit = { json ->
+                    editorJson = json
+                    showEditor = true
+                },
+                onDelete = {
+                    CustomFormulas.delete(formulaId!!)
+                    formulaId = null
+                },
+            )
         }
     }
 }
@@ -231,48 +266,291 @@ private fun CalculatorScreen() {
     }
 }
 
-private data class FormulaListItem(val id: String, val name: String, val category: String)
+private data class FormulaListItem(
+    val id: String, val name: String, val category: String, val custom: Boolean,
+)
 
 @Composable
-private fun FormulaListScreen(onPick: (String) -> Unit) {
-    val items = remember {
-        val array = JSONArray(RustCalc.nativeFormulaList(turkish))
+private fun FormulaListScreen(onPick: (String, Boolean) -> Unit, onNew: () -> Unit) {
+    val items = remember(CustomFormulas.revision) {
+        val array = JSONArray(RustCalc.nativeFormulaList(CustomFormulas.json(), turkish))
         List(array.length()) { i ->
             val obj = array.getJSONObject(i)
-            FormulaListItem(obj.getString("id"), obj.getString("name"), obj.optString("category"))
+            FormulaListItem(
+                obj.getString("id"), obj.getString("name"),
+                obj.optString("category"), obj.optBoolean("custom"),
+            )
         }
     }
-    LazyColumn(modifier = Modifier.fillMaxSize()) {
-        items(items) { item ->
-            Text(
-                text = item.name,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { onPick(item.id) }
-                    .padding(16.dp),
-                fontSize = 18.sp,
+    Column(modifier = Modifier.fillMaxSize()) {
+        TextButton(onClick = onNew, modifier = Modifier.padding(8.dp)) {
+            Text("+ " + if (turkish) "Yeni formül" else "New formula")
+        }
+        LazyColumn(modifier = Modifier.fillMaxSize()) {
+            items(items) { item ->
+                Text(
+                    text = item.name + if (item.custom) {
+                        if (turkish) "  (özel)" else "  (custom)"
+                    } else {
+                        ""
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onPick(item.id, item.custom) }
+                        .padding(16.dp),
+                    fontSize = 18.sp,
+                )
+            }
+        }
+    }
+}
+
+private data class InputDraft(
+    val name: String, val label: String, val kind: String, val def: String,
+)
+
+private data class OutputDraft(
+    val name: String, val label: String, val expression: String,
+    val format: String, val unit: String,
+)
+
+@Composable
+private fun FormulaEditorScreen(
+    initialJson: String?,
+    onCancel: () -> Unit,
+    onSaved: (String) -> Unit,
+) {
+    val initial = remember(initialJson) { initialJson?.let { JSONObject(it) } }
+    var name by remember(initialJson) { mutableStateOf(initial?.optString("name") ?: "") }
+    var category by remember(initialJson) { mutableStateOf(initial?.optString("category") ?: "") }
+    var description by remember(initialJson) { mutableStateOf(initial?.optString("description") ?: "") }
+    var error by remember { mutableStateOf("") }
+    val inputs = remember(initialJson) {
+        androidx.compose.runtime.mutableStateListOf<InputDraft>().apply {
+            val specs = initial?.optJSONArray("inputs")
+            if (specs != null && specs.length() > 0) {
+                for (i in 0 until specs.length()) {
+                    val s = specs.getJSONObject(i)
+                    add(InputDraft(s.optString("name"), s.optString("label"), s.optString("kind", "number").ifEmpty { "number" }, s.optString("default")))
+                }
+            } else {
+                add(InputDraft("a", "A", "number", "1"))
+            }
+        }
+    }
+    val outputs = remember(initialJson) {
+        androidx.compose.runtime.mutableStateListOf<OutputDraft>().apply {
+            val specs = initial?.optJSONArray("outputs")
+            if (specs != null && specs.length() > 0) {
+                for (i in 0 until specs.length()) {
+                    val s = specs.getJSONObject(i)
+                    add(OutputDraft(s.optString("name"), s.optString("label"), s.optString("expression"), s.optString("format", "number").ifEmpty { "number" }, s.optString("unit")))
+                }
+            } else {
+                add(OutputDraft("result", if (turkish) "Sonuç" else "Result", "a * 2", "number", ""))
+            }
+        }
+    }
+    val kinds = listOf("number", "date", "text")
+    fun kindLabel(kind: String) = when (kind) {
+        "date" -> if (turkish) "Tarih" else "Date"
+        "text" -> if (turkish) "Metin" else "Text"
+        else -> if (turkish) "Sayı" else "Number"
+    }
+    val formats = listOf(
+        "number" to if (turkish) "Sayı" else "Number",
+        "money" to if (turkish) "Para (2 ondalık)" else "Money (2 decimals)",
+        "percent" to if (turkish) "Yüzde" else "Percent",
+        "date" to if (turkish) "Tarih" else "Date",
+        "weekday" to if (turkish) "Hafta günü" else "Day of the week",
+    )
+
+    fun save() {
+        val initialId = initial?.optString("id") ?: ""
+        val id = if (initialId.startsWith("custom-")) initialId else CustomFormulas.newId()
+        val inputsJson = JSONArray()
+        inputs.forEach { inputsJson.put(JSONObject().put("name", it.name.trim()).put("label", it.label.trim()).put("kind", it.kind).put("default", it.def)) }
+        val outputsJson = JSONArray()
+        outputs.forEach {
+            outputsJson.put(
+                JSONObject().put("name", it.name.trim()).put("label", it.label.trim())
+                    .put("expression", it.expression.trim()).put("format", it.format)
+                    .put("unit", it.unit.trim()),
             )
+        }
+        val obj = JSONObject()
+            .put("id", id)
+            .put("name", name.trim())
+            .put("category", category.trim())
+            .put("description", description.trim())
+            .put("inputs", inputsJson)
+            .put("outputs", outputsJson)
+        val validationError = RustCalc.nativeValidateFormula(obj.toString(), turkish)
+        if (validationError.isNotEmpty()) {
+            error = validationError
+        } else {
+            CustomFormulas.upsert(obj.toString())
+            onSaved(id)
+        }
+    }
+
+    Column(
+        modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
+    ) {
+        Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+            Button(onClick = onCancel) { Text(if (turkish) "Geri" else "Back") }
+            Text(
+                if (turkish) "Formül düzenleyici" else "Formula editor",
+                fontSize = 20.sp,
+                modifier = Modifier.weight(1f).padding(start = 12.dp),
+            )
+            Button(onClick = { save() }) { Text(if (turkish) "Kaydet" else "Save") }
+        }
+        if (error.isNotEmpty()) {
+            Text(error, color = Color.Red, modifier = Modifier.padding(top = 8.dp))
+        }
+        OutlinedTextField(
+            value = name, onValueChange = { name = it },
+            label = { Text(if (turkish) "Ad" else "Name") },
+            modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
+        )
+        OutlinedTextField(
+            value = category, onValueChange = { category = it },
+            label = { Text(if (turkish) "Kategori" else "Category") },
+            modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+        )
+        OutlinedTextField(
+            value = description, onValueChange = { description = it },
+            label = { Text(if (turkish) "Açıklama" else "Description") },
+            modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+        )
+        Text(if (turkish) "Girdiler" else "Inputs", fontSize = 18.sp, modifier = Modifier.padding(top = 16.dp))
+        inputs.forEachIndexed { index, draft ->
+            Row(modifier = Modifier.padding(top = 8.dp)) {
+                OutlinedTextField(
+                    value = draft.name,
+                    onValueChange = { inputs[index] = draft.copy(name = it) },
+                    label = { Text(if (turkish) "Ad" else "Name") },
+                    modifier = Modifier.weight(1f),
+                )
+                OutlinedTextField(
+                    value = draft.label,
+                    onValueChange = { inputs[index] = draft.copy(label = it) },
+                    label = { Text(if (turkish) "Etiket" else "Label") },
+                    modifier = Modifier.weight(1f).padding(start = 8.dp),
+                )
+                TextButton(onClick = {
+                    val next = kinds[(kinds.indexOf(draft.kind) + 1) % kinds.size]
+                    inputs[index] = draft.copy(kind = next)
+                }) { Text(kindLabel(draft.kind)) }
+                TextButton(onClick = { inputs.removeAt(index) }) { Text("×") }
+            }
+            OutlinedTextField(
+                value = draft.def,
+                onValueChange = { inputs[index] = draft.copy(def = it) },
+                label = { Text(if (turkish) "Varsayılan" else "Default") },
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+        if (inputs.size < 20) {
+            TextButton(onClick = { inputs.add(InputDraft("input${inputs.size + 1}", "", "number", "")) }) {
+                Text("+ " + if (turkish) "Girdi ekle" else "Add input")
+            }
+        }
+        Text(if (turkish) "Sonuçlar" else "Results", fontSize = 18.sp, modifier = Modifier.padding(top = 16.dp))
+        outputs.forEachIndexed { index, draft ->
+            Row(modifier = Modifier.padding(top = 8.dp)) {
+                OutlinedTextField(
+                    value = draft.name,
+                    onValueChange = { outputs[index] = draft.copy(name = it) },
+                    label = { Text(if (turkish) "Ad" else "Name") },
+                    modifier = Modifier.weight(1f),
+                )
+                OutlinedTextField(
+                    value = draft.label,
+                    onValueChange = { outputs[index] = draft.copy(label = it) },
+                    label = { Text(if (turkish) "Etiket" else "Label") },
+                    modifier = Modifier.weight(1f).padding(start = 8.dp),
+                )
+                TextButton(onClick = { outputs.removeAt(index) }) { Text("×") }
+            }
+            Row {
+                OutlinedTextField(
+                    value = draft.expression,
+                    onValueChange = { outputs[index] = draft.copy(expression = it) },
+                    label = { Text(if (turkish) "İfade" else "Expression") },
+                    modifier = Modifier.weight(1f),
+                )
+                OutlinedTextField(
+                    value = draft.unit,
+                    onValueChange = { outputs[index] = draft.copy(unit = it) },
+                    label = { Text(if (turkish) "Birim" else "Unit") },
+                    modifier = Modifier.weight(0.5f).padding(start = 8.dp),
+                )
+            }
+            LazyRow {
+                items(formats) { (value, label) ->
+                    TextButton(onClick = { outputs[index] = draft.copy(format = value) }) {
+                        Text(
+                            label,
+                            fontWeight = if (draft.format == value) androidx.compose.ui.text.font.FontWeight.Bold else null,
+                        )
+                    }
+                }
+            }
+        }
+        if (outputs.size < 20) {
+            TextButton(onClick = { outputs.add(OutputDraft("result${outputs.size + 1}", "", "", "number", "")) }) {
+                Text("+ " + if (turkish) "Sonuç ekle" else "Add result")
+            }
         }
     }
 }
 
 @Composable
-private fun FormulaDetailScreen(id: String, onBack: () -> Unit) {
-    val meta = remember(id) { JSONObject(RustCalc.nativeFormulaMeta(id, turkish)) }
-    val inputSpecs = meta.getJSONArray("inputs")
-    var values by remember(id) {
+private fun FormulaDetailScreen(
+    id: String,
+    custom: Boolean,
+    onBack: () -> Unit,
+    onEdit: (String) -> Unit,
+    onDelete: () -> Unit,
+) {
+    val meta = remember(id, CustomFormulas.revision) {
+        JSONObject(RustCalc.nativeFormulaMeta(id, CustomFormulas.json(), turkish))
+    }
+    val inputSpecs = meta.optJSONArray("inputs") ?: JSONArray()
+    var values by remember(id, CustomFormulas.revision) {
         mutableStateOf(List(inputSpecs.length()) { i -> inputSpecs.getJSONObject(i).optString("default") })
     }
-    val run = remember(id, values) {
-        JSONObject(RustCalc.nativeRunFormula(id, JSONArray(values).toString(), PhoneState.json(), turkish))
+    val run = remember(id, values, CustomFormulas.revision) {
+        JSONObject(
+            RustCalc.nativeRunFormula(
+                id, JSONArray(values).toString(), PhoneState.json(),
+                CustomFormulas.json(), turkish,
+            ),
+        )
     }
     val inputResults = run.optJSONArray("inputs")
     val outputResults = run.optJSONArray("outputs")
-    val outputSpecs = meta.getJSONArray("outputs")
+    val outputSpecs = meta.optJSONArray("outputs") ?: JSONArray()
     val detail = run.optJSONArray("detail")
 
     Column(modifier = Modifier.padding(16.dp)) {
-        Button(onClick = onBack) { Text(if (turkish) "Geri" else "Back") }
+        Row {
+            Button(onClick = onBack) { Text(if (turkish) "Geri" else "Back") }
+            if (custom) {
+                TextButton(onClick = { CustomFormulas.get(id)?.let(onEdit) }) {
+                    Text(if (turkish) "Düzenle" else "Edit")
+                }
+                TextButton(onClick = onDelete) {
+                    Text(if (turkish) "Sil" else "Delete", color = Color.Red)
+                }
+            } else {
+                TextButton(onClick = { onEdit(meta.toString()) }) {
+                    Text(if (turkish) "Özelleştir" else "Customize")
+                }
+            }
+        }
         Text(meta.optString("name"), fontSize = 24.sp, modifier = Modifier.padding(top = 12.dp))
         val description = meta.optString("description")
         if (description.isNotEmpty()) {
