@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -81,25 +82,25 @@ class MainActivity : ComponentActivity() {
 private fun App() {
     var tab by remember { mutableStateOf(0) }
     var formulaId by remember { mutableStateOf<String?>(null) }
-    Column(modifier = Modifier.fillMaxSize()) {
-        Row {
-            TextButton(onClick = { tab = 0; formulaId = null }) {
-                Text(if (turkish) "Hesapla" else "Calculate", fontWeight = if (tab == 0) androidx.compose.ui.text.font.FontWeight.Bold else null)
-            }
-            TextButton(onClick = { tab = 1 }) {
-                Text(if (turkish) "Formüller" else "Formulas", fontWeight = if (tab == 1) androidx.compose.ui.text.font.FontWeight.Bold else null)
-            }
-            TextButton(onClick = { tab = 2; formulaId = null }) {
-                Text(if (turkish) "Birimler" else "Units", fontWeight = if (tab == 2) androidx.compose.ui.text.font.FontWeight.Bold else null)
-            }
-            TextButton(onClick = { tab = 3; formulaId = null }) {
-                Text(if (turkish) "Programcı" else "Programmer", fontWeight = if (tab == 3) androidx.compose.ui.text.font.FontWeight.Bold else null)
-            }
-            TextButton(onClick = { tab = 4; formulaId = null }) {
-                Text(if (turkish) "Grafik" else "Plot", fontWeight = if (tab == 4) androidx.compose.ui.text.font.FontWeight.Bold else null)
-            }
-            TextButton(onClick = { tab = 5; formulaId = null }) {
-                Text(if (turkish) "Notlar" else "Notes", fontWeight = if (tab == 5) androidx.compose.ui.text.font.FontWeight.Bold else null)
+    Column(modifier = Modifier.fillMaxSize().statusBarsPadding()) {
+        // Six tabs do not fit a phone width: the tab bar scrolls sideways.
+        val tabs = listOf(
+            if (turkish) "Hesapla" else "Calculate",
+            if (turkish) "Formüller" else "Formulas",
+            if (turkish) "Birimler" else "Units",
+            if (turkish) "Programcı" else "Programmer",
+            if (turkish) "Grafik" else "Plot",
+            if (turkish) "Notlar" else "Notes",
+        )
+        LazyRow {
+            itemsIndexed(tabs) { index, label ->
+                TextButton(onClick = { tab = index; if (index != 1) formulaId = null }) {
+                    Text(
+                        label,
+                        maxLines = 1,
+                        fontWeight = if (tab == index) androidx.compose.ui.text.font.FontWeight.Bold else null,
+                    )
+                }
             }
         }
         if (tab == 0) {
