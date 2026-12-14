@@ -1,0 +1,29 @@
+package com.hic000.ebcedcalc
+
+/**
+ * Bridge to the Rust core library (src/android_jni.rs in the desktop repo):
+ * calculator engine, formula templates and ebced all compute in Rust.
+ * Functions are declared on this object itself so the JNI symbols match
+ * RustCalc_nativeEvaluate / _nativeFormulaList / _nativeFormulaMeta /
+ * _nativeRunFormula.
+ */
+object RustCalc {
+    init {
+        System.loadLibrary("rustcalc")
+    }
+
+    /** One expression, formatted for the language, or an error message. */
+    external fun nativeEvaluate(expr: String, turkish: Boolean): String
+
+    /** JSON array of {id, name, category} for every bundled template. */
+    external fun nativeFormulaList(turkish: Boolean): String
+
+    /** JSON {name, description, inputs[], outputs[]} for one template id. */
+    external fun nativeFormulaMeta(id: String, turkish: Boolean): String
+
+    /**
+     * JSON {inputs:[{ok,text}], outputs:[{ok,text}], detail:[lines]} for one
+     * template; [valuesJson] is a JSON array of input strings.
+     */
+    external fun nativeRunFormula(id: String, valuesJson: String, turkish: Boolean): String
+}
