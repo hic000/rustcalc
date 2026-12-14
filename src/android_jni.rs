@@ -6,15 +6,16 @@
 
 use crate::{
     dates,
-    engine::{self, Context},
+    engine::{self, Context, Value},
     formulas::{self, Format, Kind},
     i18n::Language,
     numfmt::NumberStyle,
+    units,
 };
 use jni::{
     JNIEnv,
     objects::{JClass, JString},
-    sys::jboolean,
+    sys::{jboolean, jint},
 };
 use serde_json::{Value as Json, json};
 
@@ -166,4 +167,94 @@ pub extern "system" fn Java_com_hic000_ebcedcalc_RustCalc_nativeRunFormula<'loca
         "detail": run.detail,
     });
     out(&mut env, result.to_string())
+}
+
+/// `RustCalc.unitCategories(turkish)` — JSON array of `{name, units:[{name,
+/// symbol}]}` for every conversion category, names in the caller's language.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_hic000_ebcedcalc_RustCalc_nativeUnitCategories<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    turkish: jboolean,
+) -> JString<'local> {
+    let language = language(turkish);
+    let categories: Vec<Json> = units::CATEGORIES
+        .iter()
+        .map(|category| {
+            json!({
+                "name": language.text(category.name),
+                "units": category.units.iter().map(|unit| json!({
+                    "name": language.text(unit.name),
+                    "symbol": unit.symbol,
+                })).collect::<Vec<_>>(),
+            })
+        })
+        .collect();
+    out(&mut env, Json::Array(categories).to_string())
+}
+
+/// `RustCalc.convert(expr, category, from, to, turkish)` — evaluate `expr`,
+/// convert it, and return JSON `{result, all:[{name, text}]}` where `result`
+/// is the formatted target amount (or an error message) and `all` lists the
+/// value in every unit of the category.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_hic000_ebcedcalc_RustCalc_nativeConvert<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    expr: JString<'local>,
+    category: jint,
+    from: jint,
+    to: jint,
+    turkish: jboolean,
+) -> JString<'local> {
+    let language = language(turkish);
+    let text = string(&mut env, &expr);
+    let format = |value: rust_decimal::Decimal| {
+        formulas::format(
+            Value::exact(value),
+            Format::Number,
+            language,
+            NumberStyle::default(),
+        )
+        .unwrap_or_else(|error| error)
+    };
+    let result = engine::evaluate(text.trim(), context())
+        .map(|value| value.number)
+        .map_err(|error| error.message)
+        .and_then(|value| {
+            units::convert(
+                value,
+                usize::try_from(category).unwrap_or(usize::MAX),
+                usize::try_from(from).unwrap_or(usize::MAX),
+                usize::try_from(to).unwrap_or(usize::MAX),
+            )
+            .map(|converted| (value, converted))
+        });
+    let json = match result {
+        Ok((value, converted)) => {
+            let cat = category as usize;
+            let from = from as usize;
+            let all: Vec<Json> = units::CATEGORIES[cat]
+                .units
+                .iter()
+                .enumerate()
+                .filter_map(|(i, unit)| {
+                    units::convert(value, cat, from, i).ok().map(|converted| {
+                        json!({
+                            "index": i,
+                            "name": language.text(unit.name),
+                            "text": format!("{} {}", format(converted), unit.symbol),
+                        })
+                    })
+                })
+                .collect();
+            json!({
+                "ok": true,
+                "text": format!("{} {}", format(converted), units::CATEGORIES[cat].units[to as usize].symbol),
+                "all": all,
+            })
+        }
+        Err(error) => json!({"ok": false, "text": language.text(&error), "all": []}),
+    };
+    out(&mut env, json.to_string())
 }

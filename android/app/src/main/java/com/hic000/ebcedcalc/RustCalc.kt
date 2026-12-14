@@ -26,4 +26,12 @@ object RustCalc {
      * template; [valuesJson] is a JSON array of input strings.
      */
     external fun nativeRunFormula(id: String, valuesJson: String, turkish: Boolean): String
+
+    /** JSON array of {name, units:[{name, symbol}]} for every category. */
+    external fun nativeUnitCategories(turkish: Boolean): String
+
+    /** JSON {ok, text, all:[{name, text}]} for one conversion. */
+    external fun nativeConvert(
+        expr: String, category: Int, from: Int, to: Int, turkish: Boolean,
+    ): String
 }
